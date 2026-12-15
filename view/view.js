@@ -6,7 +6,7 @@
 // ViewCore holds the pure helpers (loaded by node tests); the page code at
 // the bottom runs only in a browser.
 const ViewCore = (() => {
-  const VERSION = 1                       // newest snapshot format this page reads
+  const VERSION = 2                       // newest snapshot format this page reads
   const MAX_BYTES = 60 * 1024 * 1024      // unzipped snapshot cap
   const ORIGIN = 'https://wibgbtylsmfcivkxqyxc.supabase.co'
   const FUNCTION_URL = ORIGIN + '/functions/v1/share-link'
@@ -128,12 +128,16 @@ const ViewCore = (() => {
       if (poly.length < 2) continue
       things.push({ id: th.id, kind: str(th.kind), poly })
     }
+    // Format 1 groups had no quantity, no line kinds and one head level; they
+    // read as detail lines under level-2 heads.
+    const KINDS = ['detail', 'deduct', 'note']
     const groups = arr(doc.groups).filter(g => g && typeof g === 'object').map(g => ({
-      label: str(g.label), total: str(g.total),
+      label: str(g.label), total: str(g.total), quantity: str(g.quantity),
       lines: arr(g.lines).filter(l => l && typeof l === 'object').map(l => (typeof l.head === 'string'
-        ? { head: l.head }
+        ? { head: l.head, level: l.level === 1 ? 1 : 2 }
         : { name: str(l.name), count: str(l.count), length: str(l.length), width: str(l.width),
-          height: str(l.height), ids: arr(l.ids).filter(id => typeof id === 'string') })),
+          height: str(l.height), ids: arr(l.ids).filter(id => typeof id === 'string'),
+          kind: KINDS.includes(l.kind) ? l.kind : 'detail' })),
     }))
     const totals = arr(doc.totals).filter(x => x && typeof x === 'object').map(x => ({
       label: str(x.label), description: str(x.description), length: str(x.length), quantity: str(x.quantity),
@@ -225,20 +229,46 @@ const ViewCore = (() => {
     const f = scale / view.scale
     return { scale, panX: X - f * (X - view.panX), panY: Y - f * (Y - view.panY) }
   }
-  // Between two views: the screen centre's drawing point moves straight and
-  // the scale moves evenly in log terms.
+  // Between two views: the scale moves evenly in log terms and the picture
+  // zooms about the one point both views show at the same place, so every
+  // point travels straight to where it ends. Equal scales pan straight.
   function lerpView(drawing, a, b, k, W, H) {
-    const ca = DR.toDrawing(drawing, a, W / 2, H / 2), cb = DR.toDrawing(drawing, b, W / 2, H / 2)
-    const c = [ca[0] + (cb[0] - ca[0]) * k, ca[1] + (cb[1] - ca[1]) * k]
     const scale = Math.exp(Math.log(a.scale) + (Math.log(b.scale) - Math.log(a.scale)) * k)
-    const [u, v] = DR.toScreen(drawing, { scale, panX: 0, panY: 0 }, c[0], c[1])
-    return { scale, panX: W / 2 - u, panY: H / 2 - v }
+    const span = b.scale - a.scale
+    const f = Math.abs(span) > 1e-12 * Math.max(a.scale, b.scale) ? (scale - a.scale) / span : k
+    return { scale, panX: a.panX + (b.panX - a.panX) * f, panY: a.panY + (b.panY - a.panY) * f }
+  }
+
+  // The zoom step of one wheel event. A mouse notch is one fixed step (the
+  // app's), whatever delta the browser reports for it: line or page mode, or
+  // a pixel delta that is a whole number of line-scroll units. A trackpad
+  // pinch arrives as ctrl + wheel with small deltas and gets a strong rate;
+  // a two-finger scroll zooms in proportion, one event capped.
+  const WHEEL_STEP = 1.15
+  const LINE_PX = 4.000244140625          // one line-scroll unit reported in pixels
+  function wheelFactor(e) {
+    const dy = Number(e && e.deltaY) || 0
+    if (!dy) return 1
+    const cap = (v, m) => Math.max(-m, Math.min(m, v))
+    if (e.ctrlKey) return Math.exp(-cap(dy, 50) * 0.01)
+    const lines = dy / LINE_PX
+    const notch = e.deltaMode === 1 || e.deltaMode === 2 || Math.abs(dy) >= 100 ||
+      Math.abs(lines - Math.round(lines)) < 1e-6
+    if (notch) return dy < 0 ? WHEEL_STEP : 1 / WHEEL_STEP
+    return Math.exp(-cap(dy, 100) * 0.0015)
+  }
+
+  // Whether to move the last picture during a gesture instead of replaying:
+  // on when recent replays take about two frames, off again only once they
+  // are clearly faster, so the two ways of drawing do not alternate.
+  function slowNext(slow, recentMs) {
+    return slow ? recentMs > 20 : recentMs > 32
   }
 
   return {
     VERSION, MAX_BYTES, ORIGIN, FUNCTION_URL, TEXT, langOf, t, isToken, readHash, refusalOf,
     openAnswerOk, isGzip, tooBig, checkSnapshot, normalize, dateText, polyArea, pointInPoly,
-    segDist, hitTest, frameView, zoomAbout, lerpView,
+    segDist, hitTest, frameView, zoomAbout, lerpView, wheelFactor, slowNext,
   }
 })()
 
@@ -252,7 +282,6 @@ if (typeof document !== 'undefined') {
     const TAP_PX = { mouse: 5, pen: 8, touch: 10 }
     const HIT_PX = { mouse: 6, pen: 8, touch: 12 }
     const REST_MS = 80                     // crisp replay after a gesture rests
-    const SLOW_MS = 16                     // a replay longer than about one frame
     const MAX_SCALE = 4                    // px per mm: whole-mm geometry goes soft past this
     const reduceMotion = () => window.matchMedia && matchMedia('(prefers-reduced-motion: reduce)').matches
 
@@ -367,7 +396,9 @@ if (typeof document !== 'undefined') {
       if (until) meta.appendChild(el('span', null, C.t(lang, 'expires', { day: until })))
     }
 
-    const lineOf = new Map()               // thing id -> first line button holding it
+    // Thing id -> the line button a tap lights: an opening's deduct row when
+    // it has one (it also sits in its run's detail row), else its first row.
+    const lineOf = new Map()
     function fillPanel() {
       const body = $('panel-body')
       body.textContent = ''
@@ -398,15 +429,19 @@ if (typeof document !== 'undefined') {
         for (const g of groups) {
           const head = el('div', 'ghead')
           head.append(el('span', 'glabel', g.label), el('span', 'sum', g.total))
+          if (g.quantity) head.appendChild(el('span', 'qty', g.quantity))
           b.appendChild(head)
           for (const l of g.lines) {
-            if (l.head !== undefined) { b.appendChild(el('div', 'shead', l.head)); continue }
-            const btn = el('button', 'line')
+            if (l.head !== undefined) { b.appendChild(el('div', l.level === 1 ? 'shead sub' : 'shead', l.head)); continue }
+            const btn = el('button', l.kind === 'deduct' ? 'line deduct' : l.kind === 'note' ? 'line note' : 'line')
             btn.type = 'button'
             btn.setAttribute('aria-pressed', 'false')
             for (const v of [l.name, l.count, l.length, l.width, l.height]) btn.appendChild(el('span', null, v))
             btn.addEventListener('click', () => selectLine(btn, l))
-            for (const id of l.ids) if (!lineOf.has(id)) lineOf.set(id, btn)
+            for (const id of l.ids) {
+              const had = lineOf.get(id)
+              if (!had || (l.kind === 'deduct' && !had.classList.contains('deduct'))) lineOf.set(id, btn)
+            }
             b.appendChild(btn)
           }
         }
@@ -521,6 +556,7 @@ if (typeof document !== 'undefined') {
     let W = 0, H = 0, dpr = 1
     let view = null, fitView = null
     let moving = false, restTimer = 0, frameReq = 0, anim = null
+    let recentMs = null                    // replay time, smoothed over the last few
     let sel = null                         // { ids: Set, btn }
     const thingById = new Map()
 
@@ -568,7 +604,8 @@ if (typeof document !== 'undefined') {
       DrawReplay.replay(sctx, drawing, view)
       const ms = performance.now() - t0
       sceneView = { ...view }
-      stats.slow = ms > SLOW_MS
+      recentMs = recentMs == null ? ms : recentMs * 0.7 + ms * 0.3
+      stats.slow = C.slowNext(stats.slow, recentMs)
       stats.replays.push({ ms, w: W, h: H, dpr, scale: view.scale })
       if (stats.replays.length > 500) stats.replays.shift()
       return ms
@@ -757,10 +794,9 @@ if (typeof document !== 'undefined') {
       canvas.addEventListener('wheel', e => {
         e.preventDefault()
         anim = null
-        const unit = e.deltaMode === 1 ? 16 : e.deltaMode === 2 ? H : 1
         const [X, Y] = local(e)
         const { lo, hi } = bounds()
-        setView(C.zoomAbout(view, X, Y, Math.exp(-e.deltaY * unit * 0.0015), lo, hi))
+        setView(C.zoomAbout(view, X, Y, C.wheelFactor(e), lo, hi))
       }, { passive: false })
       $('fit').addEventListener('click', () => animateTo({ ...fitView }))
       new ResizeObserver(syncSize).observe($('stage'))
