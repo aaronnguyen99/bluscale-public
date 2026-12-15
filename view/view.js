@@ -18,7 +18,7 @@ const ViewCore = (() => {
       dropTitle: 'Drop a share snapshot here, or choose the file.',
       dropChoose: 'Choose a file',
       fit: 'Fit',
-      fitLabel: 'Fit the whole drawing',
+      fitLabel: 'Back to the measured walls',
       drawing: 'Drawing',
       noDrawing: 'This share has no drawing.',
       showRows: 'Show the rows',
@@ -40,13 +40,15 @@ const ViewCore = (() => {
       oldBrowser: 'This browser is too old to open the link. Open it in an up-to-date Chrome, Safari or Edge.',
       notSnapshot: 'This file is not a BluscaleAI share snapshot.',
       tooBig: 'This share is too large to open.',
+      exportExcel: 'Export Excel',
+      sheetFailed: 'The Excel file could not be downloaded. Reload the page and try again.',
     },
     vi: {
       loading: 'Đang mở tầng được chia sẻ…',
       dropTitle: 'Thả tệp chia sẻ vào đây, hoặc chọn tệp.',
       dropChoose: 'Chọn tệp',
       fit: 'Vừa khung',
-      fitLabel: 'Xem toàn bộ bản vẽ',
+      fitLabel: 'Về lại các tường đã đo',
       drawing: 'Bản vẽ',
       noDrawing: 'Bản chia sẻ này không có bản vẽ.',
       showRows: 'Xem các dòng',
@@ -68,6 +70,8 @@ const ViewCore = (() => {
       oldBrowser: 'Trình duyệt này quá cũ để mở liên kết. Hãy mở bằng Chrome, Safari hoặc Edge bản mới.',
       notSnapshot: 'Tệp này không phải là bản chia sẻ của BluscaleAI.',
       tooBig: 'Bản chia sẻ này quá lớn để mở.',
+      exportExcel: 'Xuất Excel',
+      sheetFailed: 'Không tải được tệp Excel. Hãy tải lại trang rồi thử lại.',
     },
   }
 
@@ -95,6 +99,21 @@ const ViewCore = (() => {
   // The function's answer, usable only when its URL is on the project.
   function openAnswerOk(body) {
     return !!body && typeof body.url === 'string' && body.url.startsWith(ORIGIN + '/')
+  }
+  // The floor's Excel file: the open answer says whether there is one (an
+  // older server says nothing, which means none), and the sheet answer's URL
+  // is used only when it is on the project.
+  const hasSheet = body => !!body && body.sheet === true
+  const sheetUrlOf = body => (openAnswerOk(body) ? body.url : null)
+  // The signed URL asking storage to serve the file as an attachment.
+  const downloadUrl = (url, name) => url + (url.includes('?') ? '&' : '?') + 'download=' + encodeURIComponent(name)
+  // "<drawing without its extension> - <floor>.xlsx", with what a file system
+  // refuses replaced; never empty.
+  function sheetFileName(file, floor) {
+    const clean = v => String(v == null ? '' : v).replace(/[\\/:*?"<>|\u0000-\u001f\u007f]/g, '_').trim()
+    const stem = clean(String(file == null ? '' : file).trim().replace(/(.)\.[^.]*$/, '$1'))
+    const name = [stem, clean(floor)].filter(Boolean).join(' - ')
+    return (name || 'takeoff') + '.xlsx'
   }
   const isGzip = b => !!b && b.length >= 2 && b[0] === 0x1f && b[1] === 0x8b
   const tooBig = n => n > MAX_BYTES
@@ -223,6 +242,17 @@ const ViewCore = (() => {
     if (maxScale) scale = Math.min(scale, maxScale)
     return { scale, panX: W / 2 - scale * (minU + maxU) / 2, panY: H / 2 - scale * (minV + maxV) / 2 }
   }
+  // The view a share opens on and Fit returns to: the counted things framed
+  // with a margin, never closer than a few metres across and never further
+  // out than the whole recorded sheet (`whole`, also used when nothing was
+  // counted).
+  function homeView(drawing, things, W, H, whole, maxScale) {
+    const pts = []
+    for (const th of things || []) for (const p of th.poly || []) pts.push(p)
+    if (!pts.length) return { scale: whole.scale, panX: whole.panX, panY: whole.panY }
+    const v = frameView(drawing, pts, W, H, 0.82, Math.min(maxScale, Math.min(W, H) / 3000))
+    return v.scale > whole.scale ? v : { scale: whole.scale, panX: whole.panX, panY: whole.panY }
+  }
   // Zoom by k about screen point (X, Y), the scale kept within [lo, hi].
   function zoomAbout(view, X, Y, k, lo, hi) {
     const scale = Math.min(hi, Math.max(lo, view.scale * k))
@@ -267,8 +297,9 @@ const ViewCore = (() => {
 
   return {
     VERSION, MAX_BYTES, ORIGIN, FUNCTION_URL, TEXT, langOf, t, isToken, readHash, refusalOf,
-    openAnswerOk, isGzip, tooBig, checkSnapshot, normalize, dateText, polyArea, pointInPoly,
+    openAnswerOk, hasSheet, sheetUrlOf, downloadUrl, sheetFileName, isGzip, tooBig, checkSnapshot, normalize, dateText, polyArea, pointInPoly,
     segDist, hitTest, frameView, zoomAbout, lerpView, wheelFactor, slowNext,
+    homeView,
   }
 })()
 
@@ -287,6 +318,7 @@ if (typeof document !== 'undefined') {
 
     let lang = C.langOf(navigator.language)
     let snap = null, drawing = null, expiresAt = ''
+    let sheetOn = false, linkToken = ''    // the link has the floor's Excel file
     const stats = { replays: [], frames: [], slow: false }
     window.ShareView = { stats }           // read by the dev check tool
 
@@ -353,6 +385,8 @@ if (typeof document !== 'undefined') {
       if (!res.ok) throw refusal(C.refusalOf(res.status, body && body.code))
       if (!C.openAnswerOk(body)) throw refusal('offline')
       expiresAt = typeof body.expires_at === 'string' ? body.expires_at : ''
+      sheetOn = C.hasSheet(body)
+      linkToken = token
       let file
       try {
         file = await fetch(body.url, { credentials: 'omit', cache: 'no-store' })
@@ -404,7 +438,9 @@ if (typeof document !== 'undefined') {
       body.textContent = ''
       if (snap.totals.length) {
         const b = el('section', 'block')
-        b.appendChild(el('h2', null, C.t(lang, 'totals')))
+        const head = el('div', 'bhead')
+        head.appendChild(el('h2', null, C.t(lang, 'totals')))
+        b.appendChild(head)
         for (const x of snap.totals) {
           const row = el('div', 'total')
           const what = el('div', 'what')
@@ -493,6 +529,80 @@ if (typeof document !== 'undefined') {
         b.appendChild(d)
         body.appendChild(b)
       }
+      placeSheetButton()
+    }
+
+    // ── The floor's Excel file ───────────────────────────────────────────────
+    // A quiet button on the panel's first heading line, with one sentence
+    // under it when the download fails.
+    function placeSheetButton() {
+      const body = $('panel-body')
+      if (!sheetOn || body.querySelector('.sheet-btn')) return
+      let head = body.querySelector('.bhead')
+      if (!head) {
+        const b = el('section', 'block')
+        head = el('div', 'bhead')
+        b.appendChild(head)
+        body.prepend(b)
+      }
+      const btn = el('button', 'sheet-btn', C.t(lang, 'exportExcel'))
+      btn.type = 'button'
+      const msg = el('p', 'sheet-msg')
+      msg.hidden = true
+      msg.setAttribute('role', 'status')
+      btn.addEventListener('click', () => downloadSheet(btn, msg))
+      head.appendChild(btn)
+      head.after(msg)
+    }
+
+    // Asks the function for the file's signed URL, then saves it through an
+    // object URL so the file name is the page's; if that route fails, lets
+    // storage serve the file as an attachment instead.
+    async function downloadSheet(btn, msg) {
+      btn.disabled = true
+      msg.hidden = true
+      try {
+        let res, body = null
+        try {
+          res = await fetch(C.FUNCTION_URL, {
+            method: 'POST', headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({ action: 'sheet', token: linkToken }), credentials: 'omit', cache: 'no-store',
+          })
+          body = await res.json().catch(() => null)
+        } catch (_) { throw refusal('sheetFailed') }
+        if (!res.ok) {
+          const key = C.refusalOf(res.status, body && body.code)
+          throw refusal(key === 'revoked' || key === 'expired' ? key : 'sheetFailed')
+        }
+        const url = C.sheetUrlOf(body)
+        if (!url) throw refusal('sheetFailed')
+        const name = C.sheetFileName(snap.title.file, snap.title.floor)
+        let file = null
+        try {
+          file = await fetch(url, { credentials: 'omit', cache: 'no-store' })
+          if (file.ok) {
+            const href = URL.createObjectURL(await file.blob())
+            const a = el('a')
+            a.href = href
+            a.download = name
+            a.hidden = true
+            document.body.appendChild(a)
+            a.click()
+            a.remove()
+            setTimeout(() => URL.revokeObjectURL(href), 60000)
+            return
+          }
+        } catch (_) {
+          location.href = C.downloadUrl(url, name)
+          return
+        }
+        throw refusal('sheetFailed')
+      } catch (e) {
+        msg.textContent = C.t(lang, e.key || 'sheetFailed')
+        msg.hidden = false
+      } finally {
+        btn.disabled = false
+      }
     }
 
     // ── Phone sheet ──────────────────────────────────────────────────────────
@@ -554,7 +664,7 @@ if (typeof document !== 'undefined') {
     const sctx = scene.getContext('2d')
     let sceneView = null
     let W = 0, H = 0, dpr = 1
-    let view = null, fitView = null
+    let view = null, fitView = null, homeView = null
     let moving = false, restTimer = 0, frameReq = 0, anim = null
     let recentMs = null                    // replay time, smoothed over the last few
     let sel = null                         // { ids: Set, btn }
@@ -572,7 +682,8 @@ if (typeof document !== 'undefined') {
       for (const c of [canvas, scene]) { c.width = Math.max(1, Math.round(W * dpr)); c.height = Math.max(1, Math.round(H * dpr)) }
       sceneView = null
       fitView = DrawReplay.fit(drawing, W, H, dpr)
-      if (!view) view = { ...fitView }
+      homeView = C.homeView(drawing, snap.things, W, H, fitView, MAX_SCALE)
+      if (!view) view = { ...homeView }
       else if (centre) {
         const [u, v] = DrawReplay.toScreen(drawing, { scale: view.scale, panX: 0, panY: 0 }, centre[0], centre[1])
         view = { scale: view.scale, panX: W / 2 - u, panY: H / 2 - v, dpr }
@@ -798,7 +909,7 @@ if (typeof document !== 'undefined') {
         const { lo, hi } = bounds()
         setView(C.zoomAbout(view, X, Y, C.wheelFactor(e), lo, hi))
       }, { passive: false })
-      $('fit').addEventListener('click', () => animateTo({ ...fitView }))
+      $('fit').addEventListener('click', () => animateTo({ ...homeView }))
       new ResizeObserver(syncSize).observe($('stage'))
       window.addEventListener('resize', syncSize)
     }
@@ -846,6 +957,13 @@ if (typeof document !== 'undefined') {
     window.ShareView.ids = kind => (snap ? snap.things.filter(t => !kind || t.kind === kind).map(t => t.id) : [])
     window.ShareView.lineOf = id => lineOf.has(id)
     window.ShareView.redraw = () => { sceneView = null; requestFrame() }
+    // Shows the Excel button with no server (and its failure sentence).
+    window.ShareView.showSheet = failed => {
+      sheetOn = true
+      placeSheetButton()
+      const msg = document.querySelector('.sheet-msg')
+      if (failed && msg) { msg.textContent = C.t(lang, 'sheetFailed'); msg.hidden = false }
+    }
 
     async function start() {
       const h = C.readHash(location.hash)
