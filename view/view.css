@@ -83,6 +83,13 @@ table.sheet th, table.sheet td {
 }
 table.sheet th { font-size: 0.72rem; font-weight: 600; color: var(--muted); border-bottom: 1px solid var(--line); }
 table.sheet tbody tr + tr td { border-top: 1px solid rgba(255, 255, 255, 0.04); }
+/* Format 3 drawer rows: headings bold, nested lines indented and muted,
+   flagged lines in the warning colour, notes as one muted line */
+table.drawer tr.k-head td { font-weight: 600; padding-top: 8px; }
+table.drawer tr.k-sub td { color: var(--muted); }
+table.drawer tr.k-sub td:first-child { padding-left: 18px; }
+table.drawer tr.k-warn td { color: #f0b37e; }
+table.drawer tr.k-note td { color: var(--muted); font-style: italic; max-width: none; }
 
 .total { display: flex; gap: 10px; padding: 6px 0; border-top: 1px solid rgba(255, 255, 255, 0.04); }
 .bhead + .total, .sheet-msg + .total { border-top: 0; }

@@ -2,7 +2,8 @@
 // frozen, read-only snapshot of one measured floor from the token after `#`
 // (or a dropped file with `#local`), replays its drawing and lists its rows.
 // Formats 1-2 carry a Walls takeoff; format 3 carries any other task as its
-// export sheets (cells already written as display strings).
+// bottom drawer's rows (links made before the drawer carry export sheets);
+// cells are already written as display strings.
 // The snapshot is untrusted: its strings reach the DOM as text only, and the
 // page formats no figure, it shows the strings the app wrote.
 // ViewCore holds the pure helpers (loaded by node tests); the page code at
@@ -184,9 +185,20 @@ const ViewCore = (() => {
       const head = Number.isInteger(sh.head) && sh.head > 0 ? Math.min(sh.head, rows.length) : 0
       return { name: str(sh.name), head, rows }
     })
+    // Format 3 drawer: the app's bottom drawer as text rows; kinds outside
+    // the known set read as plain rows.
+    const DRAWER_KINDS = ['head', 'sub', 'row', 'warn', 'note']
+    const dr = doc.drawer && typeof doc.drawer === 'object' && !Array.isArray(doc.drawer) ? doc.drawer : null
+    const drawer = dr && {
+      columns: arr(dr.columns).map(str),
+      rows: arr(dr.rows).filter(r => r && typeof r === 'object' && Array.isArray(r.cells))
+        .map(r => ({ cells: r.cells.map(str), kind: DRAWER_KINDS.includes(r.kind) ? r.kind : 'row' })),
+      summary: arr(dr.summary).filter(x => x && typeof x === 'object')
+        .map(x => ({ k: str(x.k), v: str(x.v) })).filter(x => x.k || x.v),
+    }
     return {
       v: doc.v, lang: langOf(doc.lang), made: str(doc.made),
-      task: str(doc.task), task_label: str(doc.task_label), sheets,
+      task: str(doc.task), task_label: str(doc.task_label), sheets, drawer,
       title: { file: str(doc.title.file), floor: str(doc.title.floor) },
       drawing: doc.drawing || null, things, groups, totals, settings,
       doubts: arr(doc.doubts).filter(d => typeof d === 'string' && d.trim()),
@@ -452,7 +464,7 @@ if (typeof document !== 'undefined') {
     function fillPanel() {
       const body = $('panel-body')
       body.textContent = ''
-      if (snap.v >= 3) fillSheets(body)
+      if (snap.v >= 3) { if (snap.drawer) fillDrawer(body); else fillSheets(body) }
       if (snap.totals.length) {
         const b = el('section', 'block')
         const head = el('div', 'bhead')
@@ -547,6 +559,61 @@ if (typeof document !== 'undefined') {
         body.appendChild(b)
       }
       placeSheetButton()
+    }
+
+    // Format 3 with the app's drawer: its totals lines as the Totals block,
+    // then one table of its rows under the drawer's column titles, each row
+    // styled by its kind (heading, nested line, flagged line, note).
+    function fillDrawer(body) {
+      const dr = snap.drawer
+      const tb = el('section', 'block')
+      const head = el('div', 'bhead')
+      head.appendChild(el('h2', null, C.t(lang, 'totals')))
+      tb.appendChild(head)
+      for (const x of dr.summary) {
+        const row = el('div', 'total')
+        if (x.k) {
+          const what = el('div', 'what')
+          what.appendChild(el('div', 'label', x.k))
+          const nums = el('div', 'nums')
+          nums.appendChild(el('div', 'len', x.v))
+          row.append(what, nums)
+        } else row.appendChild(el('div', 'what', x.v))
+        tb.appendChild(row)
+      }
+      body.appendChild(tb)
+      const b = el('section', 'block')
+      if (!dr.rows.length) {
+        b.appendChild(el('p', 'sub', C.t(lang, 'noRows')))
+        body.appendChild(b)
+        return
+      }
+      const width = Math.max(dr.columns.length, ...dr.rows.filter(r => r.kind !== 'note').map(r => r.cells.length), 1)
+      const wrap = el('div', 'sheet-wrap')
+      const table = el('table', 'sheet drawer')
+      if (dr.columns.some(Boolean)) {
+        const thead = el('thead')
+        const tr = el('tr')
+        for (let k = 0; k < width; k++) tr.appendChild(el('th', null, k < dr.columns.length ? dr.columns[k] : ''))
+        thead.appendChild(tr)
+        table.appendChild(thead)
+      }
+      const tbody = el('tbody')
+      for (const r of dr.rows) {
+        const tr = el('tr', 'k-' + r.kind)
+        if (r.kind === 'note') {
+          const td = el('td', null, r.cells.filter(Boolean).join(' '))
+          td.colSpan = width
+          tr.appendChild(td)
+        } else {
+          for (let k = 0; k < width; k++) tr.appendChild(el('td', null, k < r.cells.length ? r.cells[k] : ''))
+        }
+        tbody.appendChild(tr)
+      }
+      table.appendChild(tbody)
+      wrap.appendChild(table)
+      b.appendChild(wrap)
+      body.appendChild(b)
     }
 
     // Format 3: one block per export sheet, its header rows in <thead>, every
