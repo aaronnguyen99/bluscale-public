@@ -1,12 +1,14 @@
 // Share-link page (docs/plans/2026-12-09-share-link.md, "The page"): opens a
 // frozen, read-only snapshot of one measured floor from the token after `#`
 // (or a dropped file with `#local`), replays its drawing and lists its rows.
+// Formats 1-2 carry a Walls takeoff; format 3 carries any other task as its
+// export sheets (cells already written as display strings).
 // The snapshot is untrusted: its strings reach the DOM as text only, and the
 // page formats no figure, it shows the strings the app wrote.
 // ViewCore holds the pure helpers (loaded by node tests); the page code at
 // the bottom runs only in a browser.
 const ViewCore = (() => {
-  const VERSION = 2                       // newest snapshot format this page reads
+  const VERSION = 3                       // newest snapshot format this page reads
   const MAX_BYTES = 60 * 1024 * 1024      // unzipped snapshot cap
   const ORIGIN = 'https://wibgbtylsmfcivkxqyxc.supabase.co'
   const FUNCTION_URL = ORIGIN + '/functions/v1/share-link'
@@ -19,6 +21,7 @@ const ViewCore = (() => {
       dropChoose: 'Choose a file',
       fit: 'Fit',
       fitLabel: 'Back to the measured walls',
+      fitLabelAny: 'Back to the whole drawing',
       drawing: 'Drawing',
       noDrawing: 'This share has no drawing.',
       showRows: 'Show the rows',
@@ -42,6 +45,7 @@ const ViewCore = (() => {
       tooBig: 'This share is too large to open.',
       exportExcel: 'Export Excel',
       sheetFailed: 'The Excel file could not be downloaded. Reload the page and try again.',
+      noRows: 'This share has no rows.',
     },
     vi: {
       loading: 'Đang mở tầng được chia sẻ…',
@@ -49,6 +53,7 @@ const ViewCore = (() => {
       dropChoose: 'Chọn tệp',
       fit: 'Vừa khung',
       fitLabel: 'Về lại các tường đã đo',
+      fitLabelAny: 'Về lại toàn bộ bản vẽ',
       drawing: 'Bản vẽ',
       noDrawing: 'Bản chia sẻ này không có bản vẽ.',
       showRows: 'Xem các dòng',
@@ -72,6 +77,7 @@ const ViewCore = (() => {
       tooBig: 'Bản chia sẻ này quá lớn để mở.',
       exportExcel: 'Xuất Excel',
       sheetFailed: 'Không tải được tệp Excel. Hãy tải lại trang rồi thử lại.',
+      noRows: 'Bản chia sẻ này không có dòng nào.',
     },
   }
 
@@ -123,6 +129,7 @@ const ViewCore = (() => {
     if (!doc || typeof doc !== 'object' || Array.isArray(doc)) return 'notSnapshot'
     if (!Number.isInteger(doc.v) || doc.v < 1) return 'notSnapshot'
     if (doc.v > VERSION) return 'newer'
+    if (doc.v >= 3 && !Array.isArray(doc.sheets)) return 'notSnapshot'
     const title = doc.title
     if (!title || typeof title.file !== 'string' || typeof title.floor !== 'string') return 'notSnapshot'
     const d = doc.drawing
@@ -169,8 +176,17 @@ const ViewCore = (() => {
       answers: arr(s.answers).filter(a => a && typeof a.question === 'string' && typeof a.answer === 'string')
         .map(a => ({ question: a.question, answer: a.answer })),
     }
+    // Format 3 sheets: string cells only, the header row count kept within
+    // the rows.
+    const sheets = arr(doc.sheets).filter(sh => sh && typeof sh === 'object').map(sh => {
+      const rows = arr(sh.rows).filter(Array.isArray)
+        .map(r => r.map(c => (typeof c === 'string' ? c : c == null ? '' : String(c))))
+      const head = Number.isInteger(sh.head) && sh.head > 0 ? Math.min(sh.head, rows.length) : 0
+      return { name: str(sh.name), head, rows }
+    })
     return {
       v: doc.v, lang: langOf(doc.lang), made: str(doc.made),
+      task: str(doc.task), task_label: str(doc.task_label), sheets,
       title: { file: str(doc.title.file), floor: str(doc.title.floor) },
       drawing: doc.drawing || null, things, groups, totals, settings,
       doubts: arr(doc.doubts).filter(d => typeof d === 'string' && d.trim()),
@@ -417,7 +433,7 @@ if (typeof document !== 'undefined') {
 
     // ── Header and panel ─────────────────────────────────────────────────────
     function fillHeader() {
-      const name = [snap.title.file, snap.title.floor].filter(Boolean).join(' · ')
+      const name = [snap.title.file, snap.title.floor, snap.task_label].filter(Boolean).join(' · ')
       document.title = (name ? name + ' — ' : '') + 'BluscaleAI'
       document.documentElement.lang = lang
       $('file').textContent = name
@@ -436,6 +452,7 @@ if (typeof document !== 'undefined') {
     function fillPanel() {
       const body = $('panel-body')
       body.textContent = ''
+      if (snap.v >= 3) fillSheets(body)
       if (snap.totals.length) {
         const b = el('section', 'block')
         const head = el('div', 'bhead')
@@ -530,6 +547,45 @@ if (typeof document !== 'undefined') {
         body.appendChild(b)
       }
       placeSheetButton()
+    }
+
+    // Format 3: one block per export sheet, its header rows in <thead>, every
+    // row padded to the widest; the table scrolls sideways inside its block.
+    function fillSheets(body) {
+      const sheets = snap.sheets.filter(sh => sh.rows.length || sh.name)
+      if (!sheets.length) {
+        const b = el('section', 'block')
+        b.appendChild(el('div', 'bhead'))
+        b.appendChild(el('p', 'sub', C.t(lang, 'noRows')))
+        body.appendChild(b)
+        return
+      }
+      const named = sheets.length > 1 || sheets[0].name
+      sheets.forEach((sh, i) => {
+        const b = el('section', 'block')
+        if (named || (i === 0 && sheetOn)) {
+          const head = el('div', 'bhead')
+          head.appendChild(el('h2', null, named ? sh.name : ''))
+          b.appendChild(head)
+        }
+        const width = sh.rows.reduce((m, r) => Math.max(m, r.length), 0)
+        const wrap = el('div', 'sheet-wrap')
+        const table = el('table', 'sheet')
+        const part = (rows, tag, cell) => {
+          const sec = el(tag)
+          for (const r of rows) {
+            const tr = el('tr')
+            for (let k = 0; k < width; k++) tr.appendChild(el(cell, null, k < r.length ? r[k] : ''))
+            sec.appendChild(tr)
+          }
+          return sec
+        }
+        if (sh.head) table.appendChild(part(sh.rows.slice(0, sh.head), 'thead', 'th'))
+        table.appendChild(part(sh.rows.slice(sh.head), 'tbody', 'td'))
+        wrap.appendChild(table)
+        b.appendChild(wrap)
+        body.appendChild(b)
+      })
     }
 
     // ── The floor's Excel file ───────────────────────────────────────────────
@@ -927,7 +983,7 @@ if (typeof document !== 'undefined') {
       $('body').hidden = false
       wireSheet()
       $('fit').textContent = C.t(lang, 'fit')
-      $('fit').setAttribute('aria-label', C.t(lang, 'fitLabel'))
+      $('fit').setAttribute('aria-label', C.t(lang, s.things.length ? 'fitLabel' : 'fitLabelAny'))
       canvas.setAttribute('aria-label', C.t(lang, 'drawing'))
       if (!drawing) {
         canvas.hidden = true; $('fit').hidden = true
