@@ -23,6 +23,7 @@ const ViewCore = (() => {
       fit: 'Fit',
       fitLabel: 'Back to the measured walls',
       fitLabelAny: 'Back to the whole drawing',
+      fitLabelItems: 'Back to the measured items',
       drawing: 'Drawing',
       noDrawing: 'This share has no drawing.',
       showRows: 'Show the rows',
@@ -55,6 +56,7 @@ const ViewCore = (() => {
       fit: 'Vừa khung',
       fitLabel: 'Về lại các tường đã đo',
       fitLabelAny: 'Về lại toàn bộ bản vẽ',
+      fitLabelItems: 'Về lại các phần đã đo',
       drawing: 'Bản vẽ',
       noDrawing: 'Bản chia sẻ này không có bản vẽ.',
       showRows: 'Xem các dòng',
@@ -186,13 +188,16 @@ const ViewCore = (() => {
       return { name: str(sh.name), head, rows }
     })
     // Format 3 drawer: the app's bottom drawer as text rows; kinds outside
-    // the known set read as plain rows.
+    // the known set read as plain rows. A row's ids keep only things the link
+    // carries (links made before the drawer had shapes have none).
     const DRAWER_KINDS = ['head', 'sub', 'row', 'warn', 'note']
+    const known = new Set(things.map(th => th.id))
     const dr = doc.drawer && typeof doc.drawer === 'object' && !Array.isArray(doc.drawer) ? doc.drawer : null
     const drawer = dr && {
       columns: arr(dr.columns).map(str),
       rows: arr(dr.rows).filter(r => r && typeof r === 'object' && Array.isArray(r.cells))
-        .map(r => ({ cells: r.cells.map(str), kind: DRAWER_KINDS.includes(r.kind) ? r.kind : 'row' })),
+        .map(r => ({ cells: r.cells.map(str), kind: DRAWER_KINDS.includes(r.kind) ? r.kind : 'row',
+          ids: [...new Set(arr(r.ids).filter(id => typeof id === 'string' && known.has(id)))] })),
       summary: arr(dr.summary).filter(x => x && typeof x === 'object')
         .map(x => ({ k: str(x.k), v: str(x.v) })).filter(x => x.k || x.v),
     }
@@ -254,6 +259,19 @@ const ViewCore = (() => {
       if (size < bestSize) { best = th; bestSize = size }
     }
     return best
+  }
+
+  // The drawer row a tapped thing lights: the first line or nested line
+  // holding it, else the first heading holding it; -1 when none does.
+  function rowForThing(rows, id) {
+    let head = -1
+    for (let i = 0; i < rows.length; i++) {
+      const r = rows[i]
+      if (!r.ids || !r.ids.includes(id)) continue
+      if (r.kind === 'row' || r.kind === 'sub') return i
+      if (r.kind === 'head' && head < 0) head = i
+    }
+    return head
   }
 
   // ── View math (view = { scale, panX, panY } in CSS px, as replay.js) ─────
@@ -326,7 +344,7 @@ const ViewCore = (() => {
   return {
     VERSION, MAX_BYTES, ORIGIN, FUNCTION_URL, TEXT, langOf, t, isToken, readHash, refusalOf,
     openAnswerOk, hasSheet, sheetUrlOf, downloadUrl, sheetFileName, isGzip, tooBig, checkSnapshot, normalize, dateText, polyArea, pointInPoly,
-    segDist, hitTest, frameView, zoomAbout, lerpView, wheelFactor, slowNext,
+    segDist, hitTest, rowForThing, frameView, zoomAbout, lerpView, wheelFactor, slowNext,
     homeView,
   }
 })()
@@ -461,6 +479,7 @@ if (typeof document !== 'undefined') {
     // Thing id -> the line button a tap lights: an opening's deduct row when
     // it has one (it also sits in its run's detail row), else its first row.
     const lineOf = new Map()
+    const drawerRows = []                  // format 3: one <tr> per drawer row
     function fillPanel() {
       const body = $('panel-body')
       body.textContent = ''
@@ -599,8 +618,21 @@ if (typeof document !== 'undefined') {
         table.appendChild(thead)
       }
       const tbody = el('tbody')
+      drawerRows.length = 0
       for (const r of dr.rows) {
         const tr = el('tr', 'k-' + r.kind)
+        drawerRows.push(tr)
+        // A row with things on the drawing lights them, as a walls line does.
+        if (r.ids.length) {
+          tr.classList.add('pick')
+          tr.tabIndex = 0
+          tr.setAttribute('role', 'button')
+          tr.setAttribute('aria-pressed', 'false')
+          tr.addEventListener('click', () => selectLine(tr, r))
+          tr.addEventListener('keydown', e => {
+            if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); selectLine(tr, r) }
+          })
+        }
         if (r.kind === 'note') {
           const td = el('td', null, r.cells.filter(Boolean).join(' '))
           td.colSpan = width
@@ -949,7 +981,7 @@ if (typeof document !== 'undefined') {
 
     function scrollPanelTo(btn) {
       const body = $('panel-body')
-      const top = btn.offsetTop - body.clientHeight / 3
+      const top = body.scrollTop + btn.getBoundingClientRect().top - body.getBoundingClientRect().top - body.clientHeight / 3
       body.scrollTo({ top: Math.max(0, top), behavior: reduceMotion() ? 'auto' : 'smooth' })
     }
 
@@ -957,9 +989,12 @@ if (typeof document !== 'undefined') {
       const [x, y] = DrawReplay.toDrawing(drawing, view, X, Y)
       const hit = C.hitTest(snap.things, x, y, (HIT_PX[type] || 6) / view.scale)
       if (!hit) { clearSel(); return }
-      const btn = lineOf.get(hit.id) || null
+      // Drawer links light the whole row the shape belongs to.
+      const rows = snap.drawer ? snap.drawer.rows : null
+      const i = rows ? C.rowForThing(rows, hit.id) : -1
+      const btn = rows ? (i >= 0 ? drawerRows[i] : null) : lineOf.get(hit.id) || null
       mark(btn)
-      sel = { ids: new Set([hit.id]), btn }
+      sel = { ids: new Set(i >= 0 ? rows[i].ids : [hit.id]), btn }
       if (btn) scrollPanelTo(btn)
       requestFrame()
     }
@@ -1050,7 +1085,7 @@ if (typeof document !== 'undefined') {
       $('body').hidden = false
       wireSheet()
       $('fit').textContent = C.t(lang, 'fit')
-      $('fit').setAttribute('aria-label', C.t(lang, s.things.length ? 'fitLabel' : 'fitLabelAny'))
+      $('fit').setAttribute('aria-label', C.t(lang, !s.things.length ? 'fitLabelAny' : s.v >= 3 ? 'fitLabelItems' : 'fitLabel'))
       canvas.setAttribute('aria-label', C.t(lang, 'drawing'))
       if (!drawing) {
         canvas.hidden = true; $('fit').hidden = true

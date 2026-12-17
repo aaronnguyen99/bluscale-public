@@ -90,6 +90,11 @@ table.drawer tr.k-sub td { color: var(--muted); }
 table.drawer tr.k-sub td:first-child { padding-left: 18px; }
 table.drawer tr.k-warn td { color: #f0b37e; }
 table.drawer tr.k-note td { color: var(--muted); font-style: italic; max-width: none; }
+/* Drawer rows with things on the drawing light them, as walls lines do */
+table.drawer tr.pick { cursor: pointer; }
+table.drawer tr.pick:hover td { background: rgba(255, 255, 255, 0.05); }
+table.drawer tr.on td { background: var(--mark-bg); }
+table.drawer tr.on td:first-child { box-shadow: inset 3px 0 0 var(--mark); }
 
 .total { display: flex; gap: 10px; padding: 6px 0; border-top: 1px solid rgba(255, 255, 255, 0.04); }
 .bhead + .total, .sheet-msg + .total { border-top: 0; }
