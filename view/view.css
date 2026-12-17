@@ -83,18 +83,32 @@ table.sheet th, table.sheet td {
 }
 table.sheet th { font-size: 0.72rem; font-weight: 600; color: var(--muted); border-bottom: 1px solid var(--line); }
 table.sheet tbody tr + tr td { border-top: 1px solid rgba(255, 255, 255, 0.04); }
-/* Format 3 drawer rows: headings bold, nested lines indented and muted,
-   flagged lines in the warning colour, notes as one muted line */
-table.drawer tr.k-head td { font-weight: 600; padding-top: 8px; }
+/* Format 3 drawer rows, in the walls rows' look: the table fills the panel,
+   the widest text column takes the slack and wraps, figures sit right; headings
+   bold, nested lines indented and muted, flagged lines in the warning
+   colour, notes as one muted line */
+table.sheet.drawer { width: 100%; font-size: 0.86rem; }
+table.drawer th, table.drawer td { min-width: 0; max-width: none; padding: 5px 6px; }
+table.drawer th { font-size: 0.7rem; font-weight: 400; vertical-align: bottom; }
+table.drawer td { white-space: nowrap; }
+table.drawer .num { text-align: right; }
+table.drawer .wide { width: 100%; min-width: 5em; white-space: normal; overflow-wrap: break-word; }
+/* Five columns or more: a little smaller, so the name column keeps its room
+   (past that the table scrolls sideways inside its block) */
+table.sheet.dense { font-size: 0.78rem; }
+table.dense th, table.dense td { padding: 5px 3px; }
+table.drawer tr.k-note td { white-space: normal; }
+table.drawer tr.k-head td { font-weight: 600; font-size: 0.88rem; padding-top: 10px; }
 table.drawer tr.k-sub td { color: var(--muted); }
 table.drawer tr.k-sub td:first-child { padding-left: 18px; }
 table.drawer tr.k-warn td { color: #f0b37e; }
-table.drawer tr.k-note td { color: var(--muted); font-style: italic; max-width: none; }
+table.drawer tr.k-note td { color: var(--muted); font-style: italic; }
 /* Drawer rows with things on the drawing light them, as walls lines do */
-table.drawer tr.pick { cursor: pointer; }
-table.drawer tr.pick:hover td { background: rgba(255, 255, 255, 0.05); }
-table.drawer tr.on td { background: var(--mark-bg); }
+table.drawer tr.tap { cursor: pointer; }
+table.drawer tr.tap:hover td { background: rgba(255, 255, 255, 0.05); }
+table.drawer tr.on td, table.drawer tr.on:hover td { background: var(--mark-bg); }
 table.drawer tr.on td:first-child { box-shadow: inset 3px 0 0 var(--mark); }
+table.drawer tr.tap:focus-visible { outline-offset: -2px; }
 
 .total { display: flex; gap: 10px; padding: 6px 0; border-top: 1px solid rgba(255, 255, 255, 0.04); }
 .bhead + .total, .sheet-msg + .total { border-top: 0; }
@@ -174,6 +188,12 @@ body.dragging .card { border-color: var(--accent); }
   .grip span { width: 44px; height: 5px; border-radius: 3px; background: #4a505b; }
   .panel-body { padding-top: 0; }
   .cols, .ghead, .line { grid-template-columns: minmax(0, 1fr) 1.8rem 3.4rem 3.3rem 3rem; }
+  table.sheet.drawer { font-size: 0.8rem; }
+  table.drawer th, table.drawer td { padding: 5px 4px; }
+  table.drawer tr.k-head td { font-size: 0.82rem; }
+  table.sheet.dense { font-size: 0.7rem; }
+  table.dense th, table.dense td { padding: 5px 2px; }
+  table.dense tr.k-head td { font-size: 0.74rem; }
   .fit { top: 8px; right: 8px; }
 }
 @media (prefers-reduced-motion: reduce) {

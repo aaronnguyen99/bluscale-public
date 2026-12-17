@@ -48,6 +48,7 @@ const ViewCore = (() => {
       exportExcel: 'Export Excel',
       sheetFailed: 'The Excel file could not be downloaded. Reload the page and try again.',
       noRows: 'This share has no rows.',
+      moreRows: '{n} more rows are in the Excel file.',
     },
     vi: {
       loading: 'Đang mở tầng được chia sẻ…',
@@ -81,6 +82,7 @@ const ViewCore = (() => {
       exportExcel: 'Xuất Excel',
       sheetFailed: 'Không tải được tệp Excel. Hãy tải lại trang rồi thử lại.',
       noRows: 'Bản chia sẻ này không có dòng nào.',
+      moreRows: 'Còn {n} dòng nữa trong tệp Excel.',
     },
   }
 
@@ -200,6 +202,7 @@ const ViewCore = (() => {
           ids: [...new Set(arr(r.ids).filter(id => typeof id === 'string' && known.has(id)))] })),
       summary: arr(dr.summary).filter(x => x && typeof x === 'object')
         .map(x => ({ k: str(x.k), v: str(x.v) })).filter(x => x.k || x.v),
+      more: Number.isInteger(dr.more) && dr.more > 0 ? dr.more : 0,
     }
     return {
       v: doc.v, lang: langOf(doc.lang), made: str(doc.made),
@@ -261,17 +264,58 @@ const ViewCore = (() => {
     return best
   }
 
-  // The drawer row a tapped thing lights: the first line or nested line
-  // holding it, else the first heading holding it; -1 when none does.
+  // The drawer row a tapped thing lights: the line or nested line holding
+  // it with the fewest other things (the piece's own line before its
+  // group's), else a flagged line, else the first heading; -1 when none.
   function rowForThing(rows, id) {
-    let head = -1
+    let line = -1, warn = -1, head = -1
     for (let i = 0; i < rows.length; i++) {
       const r = rows[i]
       if (!r.ids || !r.ids.includes(id)) continue
-      if (r.kind === 'row' || r.kind === 'sub') return i
-      if (r.kind === 'head' && head < 0) head = i
+      if (r.kind === 'row' || r.kind === 'sub') { if (line < 0 || r.ids.length < rows[line].ids.length) line = i }
+      else if (r.kind === 'warn') { if (warn < 0) warn = i }
+      else if (r.kind === 'head' && head < 0) head = i
     }
-    return head
+    return line >= 0 ? line : warn >= 0 ? warn : head
+  }
+
+  // Which drawer columns hold figures (set right, as the walls rows are):
+  // most of a column's filled cells in full-width lines start as a number,
+  // a diameter or a count. The first column is the name.
+  function numericColumns(rows, width) {
+    const out = []
+    const figure = c => /^[+\-−]?[Ø×]?\d/.test(c.trim())
+    for (let k = 0; k < width; k++) {
+      let filled = 0, figures = 0
+      if (k > 0) for (const r of rows) {
+        if (r.kind === 'head' || r.kind === 'note' || r.cells.length !== width || !r.cells[k]) continue
+        filled++
+        if (figure(r.cells[k])) figures++
+      }
+      out.push(filled > 0 && figures >= filled * 0.6)
+    }
+    return out
+  }
+  // The text column that takes the panel's slack and wraps (the others
+  // stay on one line, so a short code is never broken): the one holding
+  // the most text among the columns that are not figures.
+  function wideColumn(rows, width, figures) {
+    let best = 0, bestLen = -1
+    for (let k = 0; k < width; k++) {
+      if (figures[k]) continue
+      let len = 0
+      for (const r of rows) if (r.kind !== 'note' && r.cells.length === width) len += r.cells[k].length
+      if (len > bestLen) { best = k; bestLen = len }
+    }
+    return best
+  }
+  // Where a row's cells sit in a table `width` wide: a row with fewer cells
+  // lets its first cell span, so its last cells stay under the last titles
+  // (a heading's total under the quantity column). [{ text, col, span }].
+  function placeCells(cells, width) {
+    const n = Math.min(cells.length, width)
+    const span = width - n + 1
+    return cells.slice(0, n).map((text, i) => (i === 0 ? { text, col: 0, span } : { text, col: i + span - 1, span: 1 }))
   }
 
   // ── View math (view = { scale, panX, panY } in CSS px, as replay.js) ─────
@@ -344,7 +388,7 @@ const ViewCore = (() => {
   return {
     VERSION, MAX_BYTES, ORIGIN, FUNCTION_URL, TEXT, langOf, t, isToken, readHash, refusalOf,
     openAnswerOk, hasSheet, sheetUrlOf, downloadUrl, sheetFileName, isGzip, tooBig, checkSnapshot, normalize, dateText, polyArea, pointInPoly,
-    segDist, hitTest, rowForThing, frameView, zoomAbout, lerpView, wheelFactor, slowNext,
+    segDist, hitTest, rowForThing, numericColumns, wideColumn, placeCells, frameView, zoomAbout, lerpView, wheelFactor, slowNext,
     homeView,
   }
 })()
@@ -569,8 +613,8 @@ if (typeof document !== 'undefined') {
       if (snap.doubts.length) {
         const b = el('section', 'block')
         const d = el('details')
-        d.open = true
-        d.appendChild(el('summary', null, C.t(lang, 'doubts')))
+        d.open = snap.doubts.length <= 12
+        d.appendChild(el('summary', null, C.t(lang, 'doubts') + (d.open ? '' : ' (' + snap.doubts.length + ')')))
         const ul = el('ul', 'doubts')
         for (const x of snap.doubts) ul.appendChild(el('li', null, x))
         d.appendChild(ul)
@@ -602,29 +646,41 @@ if (typeof document !== 'undefined') {
       }
       body.appendChild(tb)
       const b = el('section', 'block')
+      b.appendChild(el('h2', null, C.t(lang, 'groups')))
       if (!dr.rows.length) {
         b.appendChild(el('p', 'sub', C.t(lang, 'noRows')))
         body.appendChild(b)
         return
       }
       const width = Math.max(dr.columns.length, ...dr.rows.filter(r => r.kind !== 'note').map(r => r.cells.length), 1)
+      const figures = C.numericColumns(dr.rows, width)
+      const wide = C.wideColumn(dr.rows, width, figures)
+      const cls = (col, span) => (figures[col] ? 'num' : col === wide || span > 1 ? 'wide' : null)
       const wrap = el('div', 'sheet-wrap')
-      const table = el('table', 'sheet drawer')
+      const table = el('table', width >= 5 ? 'sheet drawer dense' : 'sheet drawer')
       if (dr.columns.some(Boolean)) {
         const thead = el('thead')
         const tr = el('tr')
-        for (let k = 0; k < width; k++) tr.appendChild(el('th', null, k < dr.columns.length ? dr.columns[k] : ''))
+        for (let k = 0; k < width; k++) tr.appendChild(el('th', cls(k, 1), k < dr.columns.length ? dr.columns[k] : ''))
         thead.appendChild(tr)
         table.appendChild(thead)
       }
       const tbody = el('tbody')
+      const note = text => {
+        const tr = el('tr', 'k-note')
+        const td = el('td', null, text)
+        td.colSpan = width
+        tr.appendChild(td)
+        return tr
+      }
       drawerRows.length = 0
       for (const r of dr.rows) {
+        if (r.kind === 'note') { const tr = note(r.cells.filter(Boolean).join(' ')); drawerRows.push(tr); tbody.appendChild(tr); continue }
         const tr = el('tr', 'k-' + r.kind)
         drawerRows.push(tr)
         // A row with things on the drawing lights them, as a walls line does.
         if (r.ids.length) {
-          tr.classList.add('pick')
+          tr.classList.add('tap')
           tr.tabIndex = 0
           tr.setAttribute('role', 'button')
           tr.setAttribute('aria-pressed', 'false')
@@ -633,15 +689,14 @@ if (typeof document !== 'undefined') {
             if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); selectLine(tr, r) }
           })
         }
-        if (r.kind === 'note') {
-          const td = el('td', null, r.cells.filter(Boolean).join(' '))
-          td.colSpan = width
+        for (const c of C.placeCells(r.cells, width)) {
+          const td = el('td', cls(c.col, c.span), c.text)
+          if (c.span > 1) td.colSpan = c.span
           tr.appendChild(td)
-        } else {
-          for (let k = 0; k < width; k++) tr.appendChild(el('td', null, k < r.cells.length ? r.cells[k] : ''))
         }
         tbody.appendChild(tr)
       }
+      if (dr.more) tbody.appendChild(note(C.t(lang, 'moreRows', { n: String(dr.more) })))
       table.appendChild(tbody)
       wrap.appendChild(table)
       b.appendChild(wrap)
@@ -1114,6 +1169,8 @@ if (typeof document !== 'undefined') {
     window.ShareView.state = () => ({ view, W, H, dpr, slow: stats.slow, sel: sel ? [...sel.ids] : [] })
     window.ShareView.ids = kind => (snap ? snap.things.filter(t => !kind || t.kind === kind).map(t => t.id) : [])
     window.ShareView.lineOf = id => lineOf.has(id)
+    // Format 3: the drawer row a shape lights, as its index, else -1.
+    window.ShareView.rowOf = id => (snap && snap.drawer ? C.rowForThing(snap.drawer.rows, id) : -1)
     window.ShareView.redraw = () => { sceneView = null; requestFrame() }
     // Shows the Excel button with no server (and its failure sentence).
     window.ShareView.showSheet = failed => {
